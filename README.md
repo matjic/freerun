@@ -62,7 +62,10 @@ bun run deploy     # publish the static site to Cloudflare Pages
 
 ## Status & caveats
 
-- Time goals are fully verified; **alerts** (HR/pace/power) and **distance-goal units** are
-  inferred and not yet round-tripped — see findings.md “Open gaps.”
+- Open, time, and distance goals are fully verified, as are HR/pace/cadence/power threshold alerts,
+  HR range, and pace range. Still inferred and not yet round-tripped: cadence/power ranges, power
+  zone, the `.average` metric, and energy/pool-swim goals — see findings.md “Open gaps.” One
+  unresolved anomaly: a pace-range alert on a time-goal step showed a different metric byte in one
+  capture than every other sample — flagged in findings.md, not yet acted on.
 - The `.workout` byte format is undocumented and carries no compatibility guarantee; Apple could
   change it in an OS update. `bun run verify` is the canary.
