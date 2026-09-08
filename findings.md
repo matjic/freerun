@@ -120,15 +120,25 @@ Apple's enum **skips 81**; `swimBikeRun` is explicitly `= 82`, so `transition = 
 WorkoutKit `WorkoutGoal` cases: `open`, `time(Double, UnitDuration)`, `distance(Double, UnitLength)`,
 `energy(Double, UnitEnergy)`, `poolSwimDistanceWithTime(Measurement, Measurement)`.
 
-| goal | `Goal.type` | `Measure.unit` | confidence |
-|---|---|---|---|
-| open | (Goal field absent) | — | wire |
-| time | 1 | seconds = 1 | wire |
-| distance | 2 (inferred) | meters = 5 (inferred) | enum |
-| energy | ? | ? | API |
-| poolSwimDistanceWithTime | ? | ? | API |
+| goal | `Goal.type` | `Measure` field | `Measure.unit` | confidence |
+|---|---|---|---|---|
+| open | 4 | (none) | — | wire — verified byte-for-byte, `OutdoorRun.workout` |
+| time | 1 | 2 | seconds = 1 | wire |
+| distance | 3 | 4 | meters = 1 | wire — verified byte-for-byte, `Course(pleinair).workout` |
+| energy | ? | ? | ? | API |
+| poolSwimDistanceWithTime | ? | ? | ? | API |
 
-Goal amounts are IEEE-754 doubles (`Measure` field 2, wire type 1).
+**Open is not an absent Goal field** — that was the original (wrong) guess. It's an explicit
+`Goal{type:4}` with no `Measure` at all. A `Step` that omits the goal field entirely was never
+observed on the wire; every real export always writes a `Goal`, even for "open" (manual advance).
+This was corrected after a real device rejected a `.workout` built on the old absent-field guess.
+
+Goal amounts are IEEE-754 doubles. **Distance's `Measure` sits at a different field than time's** —
+field 4, not field 2 — and each `Measure.unit` enum is scoped to its own quantity kind (`1` means
+seconds for a time `Measure`, but meters for a distance `Measure`; these are independent `Unit`
+subclass raw values, e.g. `UnitDuration` vs `UnitLength`, not one shared global enum). The original
+`type=2`/`unit=5` guess (inferred from `WorkoutGoal` case order) was wrong on both counts — a real
+capture with a plain distance goal failed to import on-device, which is what prompted the correction.
 
 ### Alerts (`Step.alert`, field 2) — grammar decoded across four metrics
 A `Step` (the message inside warmup=4 / IntervalStep.step=2 / cooldown=6) carries an optional
@@ -143,9 +153,9 @@ Alert {
 }
 ```
 Inside the target, **sub-field 1** holds a single value (threshold or zone) and **sub-field 2**
-holds a `{ 1:lower, 2:upper }` range. Value encoding is per-metric (see below). All six captures
-(`Carreraalairelibre 2–7.workout`) reproduce **byte-for-byte** — `encodeAlert()` in
-`src/encoder.js`, golden tests in `test/encoder.test.js`.
+holds a `{ 1:lower, 2:upper }` range. Value encoding is per-metric (see below). All seven captures
+(`Carreraalairelibre 2–7.workout`, `Course(pleinair).workout`) reproduce **byte-for-byte** —
+`encodeAlert()` in `src/encoder.js`, golden tests in `test/encoder.test.js`.
 
 **On the metric code (field 1) — is there a `1`?** The four public `WorkoutAlert` quantity types
 (speed/cadence/power/heartRate) occupy codes **2–5**. This is a *private* serialization enum: it is
@@ -162,6 +172,7 @@ Confirming `1` would need the private framework binary or a contrived sample.
 | HR (5) | zone (3) | `7{ 1{ 1:<zone> } }` | zone Int 1–5, bare varint |
 | HR (5) | range (2) | `7{ 2{ 1{1:<lo>}, 2{1:<hi>} } }` | bare bpm doubles, **no unit** |
 | speed (2) | threshold (1) | `4{ 1{ 1:Measure(u1,<m/s>), 2:Measure(u1,1.0) } }` | m/s double (UnitSpeed base); pace 9 min/mi = 2.98026667 m/s |
+| speed (2) | range (2) | `4{ 2{ 1:<spec(lo)>, 2:<spec(hi)> } }` | each bound is the **same threshold spec** (`Measure(u1,m/s) + Measure(u1,1.0)` current marker), just nested under the range container instead of sub-field 1 |
 | cadence (3) | threshold (1) | `5{ 1{ 1:<count>, 2:Measure(u2,1.0) } }` | count/min, bare varint (170) |
 | power (4) | threshold (1) | `6{ 1{ 1:1, 2:<watts> } }` | watts double; **bare Measure, no trailing current block** |
 
@@ -174,9 +185,19 @@ doubles with no unit; cadence stores a plain count.
 **Still uncaptured (one sample each unlocks it):**
 - **`.average` metric** — speed/power threshold defaulted to `.current`. A speed/pace or power alert set to
   *average* shows how the metric is selected (and, given power has *no* current block, where it even lives).
-- **Range variants for speed / cadence / power** — only thresholds captured; expect target sub-field 2
-  with two value blocks (like HR range).
+- **Range variants for cadence / power** — only thresholds captured; speed range is now confirmed
+  (see table above) and cadence/power likely follow the same pattern, but unconfirmed.
 - **Power zone** — `PowerZoneAlert(zone: Int)`; expect `6{ 1{ 1:<zone> } }` like HR zone, but unconfirmed.
+
+**Open anomaly (unresolved, not acted on):** `OutdoorRun.workout` — a real export with a speed range
+alert on a *time*-goal work step — has metric field 1 = `1`, not the `2` verified across every other
+speed-alert capture (`Carreraalairelibre 5.workout`, threshold, time goal; `Course(pleinair).workout`,
+range, distance goal). All three captures otherwise share the identical range/threshold shape and
+target at field 4. We deliberately kept the encoder at `metric=2` rather than change it on this one
+disagreeing sample — `2` is independently confirmed working end-to-end, and we don't yet understand
+what distinguishes the two cases (goal type and variant don't cleanly split the 3 known samples).
+One more capture — ideally isolating goal type and alert variant one at a time on this exact case —
+would resolve it.
 - **Energy goal** (`WorkoutGoal.energy`, kcal) and **poolSwimDistanceWithTime** — unrelated to alerts but
   still-unmodeled goal types.
 
@@ -192,11 +213,11 @@ doubles with no unit; cadence stores a plain count.
 
 ## Open gaps (inferred, not yet verified on the wire)
 
-- **Alerts.** Modeled & verified: HR zone, HR range, speed (pace) threshold, cadence threshold, power
-  threshold (see Alerts section). Still unmodeled — capture one `.workout` of each: the `.average`
-  metric, range variants for speed/cadence/power, and power zone.
-- **Distance & energy goals.** `distance` type = 2 / unit = 5 (meters) are inferred; `energy` and
-  `poolSwimDistanceWithTime` codes are entirely unknown. Non-metric units may serialize differently.
+- **Alerts.** Modeled & verified: HR zone, HR range, speed (pace) threshold, speed (pace) range,
+  cadence threshold, power threshold (see Alerts section). Still unmodeled — capture one `.workout`
+  of each: the `.average` metric, range variants for cadence/power, and power zone.
+- **Energy & pool-swim goals.** `energy` and `poolSwimDistanceWithTime` codes are entirely unknown.
+  Non-metric units may serialize differently. (Distance is now verified — see Goal table above.)
 - **Trailing metadata** `field 1000 = 1, field 1002 = 5` — purpose unknown (version markers?).
   Reproduced verbatim; not yet tested whether they're required for import.
 

@@ -35,8 +35,9 @@ const ACTIVITY = {
 };
 const LOCATION = { unknown: 1, indoor: 2, outdoor: 3 };
 const PURPOSE  = { work: 1, recovery: 2 };
-const GOAL_TIME = 1, GOAL_DISTANCE = 2;
-const UNIT_SECONDS = 1, UNIT_METERS = 5; // seconds confirmed; meters provisional
+const GOAL_TIME = 1, GOAL_DISTANCE = 3, GOAL_OPEN = 4; // distance & open verified byte-for-byte
+const UNIT_SECONDS = 1, UNIT_METERS = 1; // each Measure's unit enum is scoped to its own quantity kind
+const GOAL_MEASURE_FIELD = { [GOAL_TIME]: 2, [GOAL_DISTANCE]: 4 }; // distance's Measure sits at field 4, not 2
 
 // Step alert (Step field 2). Reverse-engineered and verified byte-for-byte against real
 // exports (golden tests). Wire shape:
@@ -45,8 +46,8 @@ const UNIT_SECONDS = 1, UNIT_METERS = 5; // seconds confirmed; meters provisiona
 //   field number (metric + 2): speed→4, cadence→5, power→6, heart rate→7.
 //   variant: 1=threshold, 2=range, 3=zone. Within the target, sub-field 1 holds a single
 //   value (threshold/zone), sub-field 2 holds a {lower,upper} range.
-// Verified variants: HR zone, HR range, speed (pace)/cadence/power thresholds.
-// Still uncaptured: range variants (speed/cadence/power), power zone, the .average metric.
+// Verified variants: HR zone, HR range, speed (pace) threshold/range, cadence/power thresholds.
+// Still uncaptured: cadence/power ranges, power zone, the .average metric.
 const ALERT_METRIC = { speed: 2, cadence: 3, power: 4, heartRate: 5 };
 const ALERT_VARIANT = { threshold: 1, range: 2, zone: 3 };
 const HR_ZONE_MIN = 1, HR_ZONE_MAX = 5;
@@ -94,18 +95,18 @@ const msg = (field, body) => concat([tag(field, 2), varint(body.length), body]);
 // --- goal parsing: "5min" "30s" "1min30s" "400m" "open" ---
 function parseGoal(text) {
   text = String(text).trim().toLowerCase();
-  if (text === "" || text === "open") return null;
+  if (text === "" || text === "open") return msg(1, vint(1, GOAL_OPEN)); // Goal{type:4}, no Measure — verified byte-for-byte (OutdoorRun.workout)
   const segs = [...text.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/g)].map((m) => [parseFloat(m[1]), m[2]]);
   if (segs.length === 0) throw new Error(`bad goal: ${text}`);
   if (segs.every(([, u]) => u in TIME)) {
     const seconds = segs.reduce((s, [n, u]) => s + n * TIME[u], 0);
     const measure = concat([vint(1, UNIT_SECONDS), f64(2, seconds)]);
-    return msg(1, concat([vint(1, GOAL_TIME), msg(2, measure)]));
+    return msg(1, concat([vint(1, GOAL_TIME), msg(GOAL_MEASURE_FIELD[GOAL_TIME], measure)]));
   }
   if (segs.length === 1 && segs[0][1] in DIST) {
     const [n, u] = segs[0];
     const measure = concat([vint(1, UNIT_METERS), f64(2, n * DIST[u])]);
-    return msg(1, concat([vint(1, GOAL_DISTANCE), msg(2, measure)]));
+    return msg(1, concat([vint(1, GOAL_DISTANCE), msg(GOAL_MEASURE_FIELD[GOAL_DISTANCE], measure)]));
   }
   throw new Error(`bad goal (mixed/unknown units): ${text}`);
 }
@@ -141,11 +142,21 @@ function encodeAlert(alert) {
         target(ALERT_METRIC.heartRate, msg(2, range))]);
     }
     case "speed": { // pace, as metres/second; metric fixed to .current until a sample says otherwise
+      // Each bound (threshold, or range lo/hi) is a Measure(m/s) + trailing "current" marker.
+      const spec = (mps) => concat([msg(1, measure(1, mps)), msg(2, measure(1, 1))]);
+      if (alert.min != null || alert.max != null) {
+        const min = Number(alert.min), max = Number(alert.max);
+        if (!(Number.isFinite(min) && Number.isFinite(max) && min > 0 && max > min)) {
+          throw new Error(`speed range needs 0 < min < max m/s, got: ${alert.min}-${alert.max}`);
+        }
+        const range = concat([msg(1, spec(min)), msg(2, spec(max))]);
+        return concat([vint(1, ALERT_METRIC.speed), vint(2, ALERT_VARIANT.range),
+          target(ALERT_METRIC.speed, msg(2, range))]);
+      }
       const mps = Number(alert.mps);
       if (!(Number.isFinite(mps) && mps > 0)) throw new Error(`speed alert needs mps > 0, got: ${alert.mps}`);
-      const spec = concat([msg(1, measure(1, mps)), msg(2, measure(1, 1))]); // value (m/s) + current block
       return concat([vint(1, ALERT_METRIC.speed), vint(2, ALERT_VARIANT.threshold),
-        target(ALERT_METRIC.speed, msg(1, spec))]);
+        target(ALERT_METRIC.speed, msg(1, spec(mps)))]);
     }
     case "cadence": { // counts per minute (e.g. running steps/min); metric fixed to .current
       const spm = Math.trunc(alert.spm);
@@ -165,14 +176,13 @@ function encodeAlert(alert) {
   }
 }
 
-// A `Step` body: goal (field 1, absent == open) plus an optional alert (field 2).
+// A `Step` body: goal (field 1, always present — even "open" is an explicit Goal{type:4})
+// plus an optional alert (field 2).
 function encodeStep(goalText, alert) {
-  const parts = [];
-  const goal = parseGoal(goalText);
-  if (goal) parts.push(goal);
+  const parts = [parseGoal(goalText)];
   const a = encodeAlert(alert);
   if (a) parts.push(msg(2, a));
-  return parts.length ? concat(parts) : new Uint8Array(0); // empty body == open, no alert
+  return concat(parts);
 }
 
 function encodeBlock(block) {

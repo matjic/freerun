@@ -43,9 +43,6 @@ Priority order — top ones teach the most.
 - [ ] **4. Power range** — e.g. **180–220 W**.
   - Why: power threshold is a bare `Measure`; want to confirm the range bound shape.
 
-- [ ] **5. Speed / pace range** — e.g. **8:30–9:30 /mi**.
-  - Why: speed threshold wraps value + a current block; unclear whether that repeats per bound in a range.
-
 ### Optional — non-alert goal types (only if you want them supported)
 
 - [ ] **6. Energy goal** — a step with a **calorie** goal (e.g. 200 kcal).
@@ -63,6 +60,6 @@ Priority order — top ones teach the most.
 
 ## Already verified (for reference)
 
-Activity enum (all 84, vs `HKWorkout.h`), location, step purpose, time/distance goals, and **6 alert
-variants**: HR zone, HR range, pace (speed) threshold, cadence threshold, power threshold — all
-reproduced byte-for-byte. Full detail in `findings.md`.
+Activity enum (all 84, vs `HKWorkout.h`), location, step purpose, time/distance goals, and **7 alert
+variants**: HR zone, HR range, pace (speed) threshold, pace (speed) range, cadence threshold, power
+threshold — all reproduced byte-for-byte. Full detail in `findings.md`.

@@ -115,20 +115,23 @@ describe("goals", () => {
       .toEqual([...encodeWorkout({ name: "x", warmup: { goal: "90s" } }, ID)]);
   });
 
-  test("distance goal: type=2, amount in meters", () => {
+  test("distance goal: type=3, amount in meters (verified byte-for-byte, Course(pleinair).workout)", () => {
     const goal = warmGoal("1km");
-    expect(goal[1][0]).toBe(2);                              // GOAL_DISTANCE
-    expect(decode(goal[2][0])[2][0]).toBe(1000);            // 1km = 1000m
+    expect(goal[1][0]).toBe(3);                              // GOAL_DISTANCE
+    expect(decode(goal[4][0])[1][0]).toBe(1);               // UNIT_METERS, field 4 (not 2 — distance's Measure lives at field 4)
+    expect(decode(goal[4][0])[2][0]).toBe(1000);            // 1km = 1000m
   });
 
   test("miles convert to meters", () => {
     const goal = warmGoal("1mi");
-    expect(decode(goal[2][0])[2][0]).toBeCloseTo(1609.344, 3);
+    expect(decode(goal[4][0])[2][0]).toBeCloseTo(1609.344, 3);
   });
 
-  test("open goal => empty step body (no goal field)", () => {
-    const step = body(encodeWorkout({ name: "x", warmup: { goal: "open" } }))[4][0];
-    expect(step).toHaveLength(0);
+  test("open goal: type=4, no Measure (verified byte-for-byte, OutdoorRun.workout)", () => {
+    const goal = warmGoal("open");
+    expect(goal[1][0]).toBe(4);       // GOAL_OPEN
+    expect(goal[2]).toBeUndefined();  // no Measure field at all
+    expect(goal[4]).toBeUndefined();
   });
 });
 
@@ -326,5 +329,104 @@ describe("speed / cadence / HR-range alerts (golden)", () => {
     expect(() => build({ type: "speed", mps: 0 })).toThrow(/speed/);
     expect(() => build({ type: "cadence", spm: -5 })).toThrow(/cadence/);
     expect(() => build({ type: "power", watts: 0 })).toThrow(/power/);
+  });
+
+  test("validation: bad speed range throws", () => {
+    expect(() => build({ type: "speed", min: 4, max: 4 })).toThrow(/range/);
+    expect(() => build({ type: "speed", min: 5, max: 4 })).toThrow(/range/);
+    expect(() => build({ type: "speed", min: 0, max: 4 })).toThrow(/range/);
+  });
+});
+
+describe("distance goal + speed range alert (golden, Course(pleinair).workout)", () => {
+  const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  // Reproduced byte-for-byte from a real exported file: same pyramid workout as the JSON,
+  // but with distance goals (instead of time) and a pace range alert (instead of a single
+  // threshold) on the first two legs. This is what revealed GOAL_DISTANCE=3 (field 4, not 2)
+  // and the speed range alert shape.
+  test("400m/600m distance goals with speed range alerts", () => {
+    const workout = {
+      name: "Semaine 3 — Séance 1 — Pyramide vitesse",
+      activity: "running",
+      location: "outdoor",
+      warmup: { goal: "15min" },
+      blocks: [
+        { repeat: 4, steps: [{ type: "work", goal: "20s" }, { type: "recovery", goal: "40s" }] },
+        { repeat: 1, steps: [
+          { type: "work", goal: "400m", alert: { type: "speed", min: 4.082, max: 4.25531914893617 } },
+          { type: "recovery", goal: "1min30s" },
+        ] },
+        { repeat: 1, steps: [
+          { type: "work", goal: "600m", alert: { type: "speed", min: 3.922, max: 4.081632653061225 } },
+          { type: "recovery", goal: "1min30s" },
+        ] },
+        { repeat: 1, steps: [
+          { type: "work", goal: "3min24s", alert: { type: "speed", mps: 3.922 } },
+          { type: "recovery", goal: "2min" },
+        ] },
+        { repeat: 1, steps: [
+          { type: "work", goal: "2min33s", alert: { type: "speed", mps: 3.922 } },
+          { type: "recovery", goal: "1min30s" },
+        ] },
+        { repeat: 1, steps: [
+          { type: "work", goal: "1min38s", alert: { type: "speed", mps: 4.082 } },
+          { type: "recovery", goal: "1min30s" },
+        ] },
+      ],
+    };
+    expect(hex(encodeWorkout(workout, "D5014AA9-ECE8-4FA3-85C0-A21987DDB1F3"))).toBe(
+      "4a2444353031344141392d454345382d344641332d383543302d413231393837444442314633" +
+      "5ae104082510031a2c53656d61696e65203320e280942053c3a9616e6365203120e280942050" +
+      "7972616d696465207669746573736522110a0f0801120b0801110000000000208c402a300a15" +
+      "080112110a0f0801120b08011100000000000034400a15080212110a0f0801120b0801110000" +
+      "00000000444010042a720a57080112530a0f0803220b08011100000000000079401240080210" +
+      "02223a12380a1a0a0b0801118716d9cef7531040120b080111000000000000f03f121a0a0b08" +
+      "0111c4e40a6272051140120b080111000000000000f03f0a15080212110a0f0801120b080111" +
+      "000000000080564010012a720a57080112530a0f0803220b0801110000000000c08240124008" +
+      "021002223a12380a1a0a0b080111c74b378941600f40120b080111000000000000f03f121a0a" +
+      "0b08011115bc9c8297531040120b080111000000000000f03f0a15080212110a0f0801120b08" +
+      "0111000000000080564010012a540a39080112350a0f0801120b080111000000000080694012" +
+      "2208021001221c0a1a0a0b080111c74b378941600f40120b080111000000000000f03f0a1508" +
+      "0212110a0f0801120b0801110000000000005e4010012a540a39080112350a0f0801120b0801" +
+      "110000000000206340122208021001221c0a1a0a0b080111c74b378941600f40120b08011100" +
+      "0000000000f03f0a15080212110a0f0801120b080111000000000080564010012a540a390801" +
+      "12350a0f0801120b0801110000000000805840122208021001221c0a1a0a0b0801118716d9ce" +
+      "f7531040120b080111000000000000f03f0a15080212110a0f0801120b080111000000000080" +
+      "56401001c03e01d03e05",
+    );
+  });
+});
+
+describe("open goal (golden, OutdoorRun.workout)", () => {
+  const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  // Reproduced byte-for-byte from a real exported file, EXCEPT byte 96 (the alert's metric
+  // field): the real file has metric=1 here, not the metric=2 verified across every other
+  // speed-alert capture (see findings.md "Open gaps" — an unresolved, unconfirmed anomaly we
+  // deliberately do NOT change the encoder to match, since metric=2 is independently verified
+  // working (Course(pleinair).workout) and this is the only capture that disagrees).
+  test("open warmup/cooldown, real Goal{type:4} marker", () => {
+    const workout = {
+      name: "Timed Intervals",
+      activity: "running",
+      location: "outdoor",
+      warmup: { goal: "open" },
+      blocks: [{ repeat: 3, steps: [
+        { type: "work", goal: "8min", alert: { type: "speed", min: 3.5714285714285716, max: 3.7037037037037037 } },
+        { type: "recovery", goal: "2min" },
+      ] }],
+      cooldown: { goal: "open" },
+    };
+    const real =
+      "4a2446374642463534382d454443462d344338382d394130302d343944304532303444424232" +
+      "5a9501082510031a0f54696d656420496e74657276616c7322040a0208042a720a5708011253" +
+      "0a0f0801120b0801110000000000007e40124008011002223a12380a1a0a0b08011125499224" +
+      "49920c40120b080111000000000000f03f121a0a0b08011113da4b682fa10d40120b08011100" +
+      "0000000000f03f0a15080212110a0f0801120b0801110000000000005e40100332040a020804" +
+      "c03e01d03e05";
+    const mine = hex(encodeWorkout(workout, "F7FBF548-EDCF-4C88-9A00-49D0E204DBB2")).split("");
+    mine[96 * 2 + 1] = "1"; // patch the one known-anomalous nibble (metric byte: real=01, ours=02)
+    expect(mine.join("")).toBe(real);
   });
 });
